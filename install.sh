@@ -28,6 +28,16 @@ b=$'\e[1m'; g=$'\e[32m'; y=$'\e[33m'; r=$'\e[31m'; n=$'\e[0m'
 step() { printf '\n%s==>%s %s%s%s\n' "$g" "$n" "$b" "$*" "$n"; }
 die()  { printf '%sError:%s %s\n' "$r" "$n" "$*" >&2; exit 1; }
 warn() { printf '%sWarning:%s %s\n' "$y" "$n" "$*"; }
+# Quote a path for a /bin/sh script: 'it'\''s' (paths may contain spaces, quotes, $).
+sh_quote() { local s=${1//\'/\'\\\'\'}; printf "'%s'" "$s"; }
+# Quote a path as a systemd ExecStart *argument*: "…" with \ and " escaped, % and $
+# doubled. (Not for the program itself: systemd refuses quotes/backslashes there,
+# which is why ExecStart runs /usr/bin/env with the real paths as arguments.)
+systemd_quote() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//%/%%}; s=${s//\$/\$\$}
+  printf '"%s"' "$s"
+}
 
 cat <<EOF
 ${b}☕  MyKettle installer${n} ${VERSION} · © 2026 Tony Ayre · GPL-3.0-or-later
@@ -74,7 +84,7 @@ install -m 644 "$HERE/LICENSE" "$DATA/LICENSE"
 cat > "$BIN/mykettle" <<EOF
 #!/bin/sh
 # MyKettle command-line entry point (installed by install.sh)
-exec "$DATA/venv/bin/python" "$DATA/mykettle.py" "\$@"
+exec $(sh_quote "$DATA/venv/bin/python") $(sh_quote "$DATA/mykettle.py") "\$@"
 EOF
 chmod 755 "$BIN/mykettle"
 echo "  tinytuya $("$DATA/venv/bin/python" -c 'import tinytuya; print(tinytuya.__version__)')"
@@ -94,7 +104,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$DATA/venv/bin/python $DATA/mykettle.py serve
+ExecStart=/usr/bin/env $(systemd_quote "$DATA/venv/bin/python") $(systemd_quote "$DATA/mykettle.py") serve
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=on-failure
 RestartSec=5

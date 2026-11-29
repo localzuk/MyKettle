@@ -10,6 +10,7 @@ import QtCore
 import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
 import org.kde.plasma.plasma5support as P5Support
+import "launch.js" as Launch
 
 KCM.SimpleKCM {
     id: page
@@ -43,7 +44,9 @@ KCM.SimpleKCM {
         connectedSources: []
         onNewData: (source, data) => {
             disconnectSource(source)
-            if (source.indexOf("doctor") >= 0) page.doctor = (data.stdout || "") + (data.stderr || "")
+            if (source.indexOf("# doctor") >= 0) page.doctor = (data.stdout || "") + (data.stderr || "")
+            if (source.indexOf("# wizard") >= 0 && data["exit code"] === Launch.NO_TERMINAL)
+                page.doctor = i18n("No terminal program found. Open a terminal and run:  mykettle setup")
             page.refresh()
         }
         function run(cmd) { connectSource(cmd + " #" + Date.now()) }
@@ -123,8 +126,7 @@ KCM.SimpleKCM {
             QQC2.Button {
                 icon.name: "tools-wizard"
                 text: i18n("Run Setup Wizard…")
-                onClicked: exec.run("export MYKETTLE_FROM_WIDGET=1; if command -v konsole >/dev/null; then konsole -e " + page.m +
-                                    " setup; else xterm -e " + page.m + " setup; fi")
+                onClicked: exec.run(Launch.setupWizardCommand() + " # wizard")
             }
             QQC2.Button {
                 icon.name: "help-contents"

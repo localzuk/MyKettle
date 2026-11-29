@@ -339,6 +339,10 @@ class Kettle:
         self.cmdq: queue.Queue = queue.Queue()
         self.stop_evt = threading.Event()
         self.thread: threading.Thread | None = None
+        # Workers of previous Kettle objects (after a reload) that may still be
+        # finishing a blocking call. The kettle accepts only a few local
+        # connections, so ours waits for them to close before connecting.
+        self.wait_for: list[threading.Thread] = []
 
     # -- lifecycle --------------------------------------------------------
     def start(self):
@@ -348,11 +352,16 @@ class Kettle:
         self.thread = threading.Thread(target=self._run, name="kettle", daemon=True)
         self.thread.start()
 
-    def stop(self):
+    def stop(self, wait: bool = True):
+        """Ask the worker to stop; with wait=False, don't block for it (reload)."""
         self.stop_evt.set()
-        if self.thread:
+        if wait and self.thread:
             self.thread.join(timeout=5)
         self._fail_queued("the service is restarting")
+
+    def still_running(self) -> list[threading.Thread]:
+        """This worker and any it was itself waiting for, if still alive."""
+        return [t for t in [self.thread, *self.wait_for] if t is not None and t.is_alive()]
 
     # -- public api -------------------------------------------------------
     def snapshot(self) -> dict:
@@ -495,6 +504,12 @@ class Kettle:
             self.connected, self.error = connected, error
 
     def _run(self):
+        for t in self.wait_for:
+            if t.is_alive():
+                log.info("waiting for the previous kettle connection to close")
+            while t.is_alive() and not self.stop_evt.is_set():
+                t.join(0.5)
+        self.wait_for = []
         backoff = 2
         while not self.stop_evt.is_set():
             d = None
@@ -598,9 +613,15 @@ class Api:
 
     def reload(self):
         with self.lock:
-            self.kettle.stop()
-            self.kettle = self._new_kettle()
-            self.kettle.start()
+            old = self.kettle
+            # Don't block here (this can be the SIGHUP handler or an API call),
+            # and don't race the old worker for the kettle's few connections:
+            # the new worker waits for the old one in its own thread.
+            old.stop(wait=False)
+            new = self._new_kettle()
+            new.wait_for = old.still_running()
+            self.kettle = new
+            new.start()
 
 
 def make_handler(api: Api, token: str):
@@ -775,8 +796,9 @@ def cmd_status(args):
         s = service_call("/api/status")
     else:
         s = direct_status(cfg)
-    print(json.dumps(s, indent=2) if args.json else "", end="")
-    if not args.json:
+    if args.json:
+        print(json.dumps(s, indent=2))
+    else:
         print_state(s)
 
 

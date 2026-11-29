@@ -11,6 +11,7 @@ import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
 import org.kde.kirigami as Kirigami
 import org.kde.plasma.plasma5support as P5Support
+import "launch.js" as Launch
 
 PlasmoidItem {
     id: root
@@ -290,12 +291,11 @@ PlasmoidItem {
         })
     }
     function runSetup() {
-        const m = scriptPath
-        exec.run("export MYKETTLE_FROM_WIDGET=1; " +
-                 "if command -v konsole >/dev/null; then konsole --hide-menubar -p tabtitle=MyKettle -e " + m + " setup; " +
-                 "elif command -v kgx >/dev/null; then kgx -- " + m + " setup; " +
-                 "elif command -v gnome-terminal >/dev/null; then gnome-terminal -- " + m + " setup; " +
-                 "else xterm -e " + m + " setup; fi", function () { refresh() })
+        exec.run(Launch.setupWizardCommand(), function (code) {
+            if (code === Launch.NO_TERMINAL)
+                notify(i18n("No terminal found"), i18n("Open a terminal and run:  mykettle setup"))
+            refresh()
+        })
     }
     function startService() {
         exec.run("systemctl --user enable --now mykettle.service", function () { quickRefresh.restart() })

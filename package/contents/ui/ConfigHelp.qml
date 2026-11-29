@@ -10,6 +10,7 @@ import QtCore
 import org.kde.kirigami as Kirigami
 import org.kde.kcmutils as KCM
 import org.kde.plasma.plasma5support as P5Support
+import "launch.js" as Launch
 
 KCM.SimpleKCM {
     id: page
@@ -26,9 +27,13 @@ KCM.SimpleKCM {
         id: exec
         engine: "executable"
         connectedSources: []
-        onNewData: source => disconnectSource(source)
+        onNewData: (source, data) => {
+            disconnectSource(source)
+            if (source.indexOf("# wizard") >= 0) page.noTerminal = data["exit code"] === Launch.NO_TERMINAL
+        }
         function run(cmd) { connectSource(cmd + " #" + Date.now()) }
     }
+    property bool noTerminal: false
 
     component Badge: Rectangle {
         property int n
@@ -151,14 +156,19 @@ KCM.SimpleKCM {
             QQC2.Button {
                 icon.name: "tools-wizard"
                 text: i18n("Run Setup Wizard…")
-                onClicked: exec.run("export MYKETTLE_FROM_WIDGET=1; M=\"$HOME/.local/bin/mykettle\"; " +
-                                    "if command -v konsole >/dev/null; then konsole -e \"$M\" setup; else xterm -e \"$M\" setup; fi")
+                onClicked: exec.run(Launch.setupWizardCommand() + " # wizard")
             }
             QQC2.Button {
                 icon.name: "help-contents"
                 text: i18n("Full Setup Guide")
                 onClicked: Qt.openUrlExternally(StandardPaths.writableLocation(StandardPaths.GenericDataLocation) + "/mykettle/docs/SETUP.md")
             }
+        }
+        Kirigami.InlineMessage {
+            Layout.fillWidth: true
+            visible: page.noTerminal
+            type: Kirigami.MessageType.Warning
+            text: i18n("No terminal program found. Open a terminal and run:  mykettle setup")
         }
 
         Kirigami.InlineMessage {
