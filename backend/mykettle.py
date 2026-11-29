@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import queue
 import shutil
@@ -43,6 +44,7 @@ APP = "mykettle"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP
 CONFIG_FILE = CONFIG_DIR / "config.json"
 DEFAULT_PORT = 8765
+MAX_BODY = 64 * 1024          # largest API request body accepted
 SERVICE = "mykettle.service"
 
 log = logging.getLogger(APP)
@@ -86,12 +88,32 @@ DEFAULT_WARM_PRESETS = [40, 55, 80, 90]
 # --------------------------------------------------------------------------
 # Config helpers
 # --------------------------------------------------------------------------
+class ConfigError(Exception):
+    """The config file exists but can't be used."""
+
+
 def load_config() -> dict | None:
+    """The saved config, or None if there is none yet. Raises ConfigError if it's damaged."""
     try:
         with open(CONFIG_FILE, encoding="utf-8") as fh:
-            return json.load(fh)
+            cfg = json.load(fh)
     except FileNotFoundError:
         return None
+    except ValueError as exc:   # bad JSON or bad UTF-8
+        raise ConfigError(f"the config file {CONFIG_FILE} is damaged ({exc}). "
+                          "Fix it by hand, or run 'mykettle setup' to replace it.") from None
+    if not isinstance(cfg, dict):
+        raise ConfigError(f"the config file {CONFIG_FILE} is damaged (not a JSON object). "
+                          "Run 'mykettle setup' to replace it.")
+    return cfg
+
+
+def load_config_safe() -> dict:
+    """Config for look-ups with a fallback (port, saved defaults): {} if missing or damaged."""
+    try:
+        return load_config() or {}
+    except ConfigError:
+        return {}
 
 
 def save_config(cfg: dict) -> None:
@@ -205,13 +227,21 @@ def to_display(spec: dict, raw):
 
 
 def to_raw(spec: dict, value):
+    """Convert a "nice" value to the raw Tuya value. Raises ValueError for bad input."""
     t = spec.get("type")
     if t == "Boolean":
         if isinstance(value, str):
-            value = value.strip().lower() in ("1", "true", "on", "yes", "start")
-        return bool(value)
+            return value.strip().lower() in ("1", "true", "on", "yes", "start")
+        if isinstance(value, (bool, int)):
+            return bool(value)
+        raise ValueError(f"'{value}' is not on/off")
     if t == "Integer":
-        v = float(value)
+        try:
+            v = float(value) if not isinstance(value, bool) else None
+        except (TypeError, ValueError):
+            v = None
+        if v is None or not math.isfinite(v):
+            raise ValueError(f"'{value}' is not a number")
         scale = int(spec.get("scale", 0) or 0)
         raw = int(round(v * (10 ** scale)))
         if "min" in spec:
@@ -326,15 +356,24 @@ class Kettle:
         roles = self.cfg.get("roles", {})
         raw_pairs = []
         for key, value in values:
+            if key is None or isinstance(key, (dict, list, bool)):
+                raise ValueError("say which role or DP to set")
+            key = str(key)
             if key in roles:
                 spec = roles[key]
                 if not ROLES.get(key, {}).get("writable", False):
                     raise ValueError(f"'{key}' is read only")
                 raw_pairs.append((spec["dp"], to_raw(spec, value)))
-            elif str(key).isdigit():
-                raw_pairs.append((str(key), value))
+            elif key.isdigit():
+                # raw DP write: passed through as-is, but only plain Tuya value types
+                if not isinstance(value, (bool, int, float, str)) or (
+                        isinstance(value, float) and not math.isfinite(value)):
+                    raise ValueError(f"DP {key}: unsupported value {value!r}")
+                raw_pairs.append((key, value))
             else:
                 raise ValueError(f"unknown role or DP '{key}'")
+        if not raw_pairs:
+            raise ValueError("nothing to set")
         return raw_pairs
 
     def queue_values(self, values: list[tuple[str, object]]) -> list[tuple[str, object]]:
@@ -499,14 +538,27 @@ def friendly_error(msg: str) -> str:
 class Api:
     def __init__(self, port: int):
         self.port = port
-        self.kettle = Kettle(load_config())
+        self.kettle = self._new_kettle()
         self.kettle.start()
         self.lock = threading.Lock()
+
+    @staticmethod
+    def _new_kettle() -> Kettle:
+        # A damaged config must not crash the service (systemd would restart it
+        # forever and the widget could only say "not running"): run unconfigured
+        # and report the problem through /api/status instead.
+        try:
+            return Kettle(load_config())
+        except ConfigError as exc:
+            log.error("%s", exc)
+            k = Kettle(None)
+            k.error = str(exc)
+            return k
 
     def reload(self):
         with self.lock:
             self.kettle.stop()
-            self.kettle = Kettle(load_config())
+            self.kettle = self._new_kettle()
             self.kettle.start()
 
 
@@ -553,15 +605,28 @@ def make_handler(api: Api):
                 return
             try:
                 n = int(self.headers.get("Content-Length", 0) or 0)
-                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except ValueError:
+                n = -1
+            if n < 0:
+                return self._send(400, {"ok": False, "error": "bad Content-Length"})
+            if n > MAX_BODY:
+                self.close_connection = True   # don't read (or wait for) the rest
+                return self._send(413, {"ok": False, "error": "request too large"})
+            try:
+                body = json.loads(self.rfile.read(n)) if n else {}
             except ValueError:
                 return self._send(400, {"ok": False, "error": "invalid json"})
+            if not isinstance(body, dict):
+                return self._send(400, {"ok": False, "error": "expected a JSON object"})
             try:
                 if self.path == "/api/set":
                     if "values" in body:
+                        if not isinstance(body["values"], dict):
+                            raise ValueError("'values' must be an object")
                         pairs = list(body["values"].items())
                     else:
-                        pairs = [(body.get("role") or body.get("dp"), body.get("value"))]
+                        key = body.get("role") if body.get("role") is not None else body.get("dp")
+                        pairs = [(key, body.get("value"))]
                     raw = api.kettle.queue_values(pairs)
                     return self._send(200, {"ok": True, "sent": raw})
                 if self.path == "/api/reload":
@@ -570,12 +635,15 @@ def make_handler(api: Api):
                 return self._send(404, {"ok": False, "error": "not found"})
             except (ValueError, RuntimeError) as exc:
                 return self._send(400, {"ok": False, "error": str(exc)})
+            except Exception:  # noqa: BLE001 - always answer, never drop the connection
+                log.exception("error handling %s", self.path)
+                return self._send(500, {"ok": False, "error": "internal error - see: journalctl --user -u mykettle"})
 
     return Handler
 
 
 def cmd_serve(args):
-    cfg = load_config() or {}
+    cfg = load_config_safe()
     port = args.port or int(cfg.get("port", DEFAULT_PORT))
     api = Api(port)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(api))
@@ -597,7 +665,7 @@ def cmd_serve(args):
 # Talking to the running service from the CLI
 # --------------------------------------------------------------------------
 def service_url(path: str) -> str:
-    cfg = load_config() or {}
+    cfg = load_config_safe()
     return f"http://127.0.0.1:{int(cfg.get('port', DEFAULT_PORT))}{path}"
 
 
@@ -778,8 +846,12 @@ def cmd_doctor(args):
         chk(True, f"tinytuya {tinytuya.__version__} available", "")
     except ImportError:
         chk(False, "", "tinytuya is missing - re-run install.sh")
-    cfg = load_config()
-    chk(cfg is not None, f"config file {CONFIG_FILE}", "no config file - run: mykettle setup")
+    try:
+        cfg = load_config()
+        chk(cfg is not None, f"config file {CONFIG_FILE}", "no config file - run: mykettle setup")
+    except ConfigError as exc:
+        cfg = None
+        chk(False, "", str(exc))
     if cfg:
         chk(config_ready(cfg), "device id, local key and power DP present", "config incomplete - run: mykettle setup")
         mode = CONFIG_FILE.stat().st_mode & 0o777
@@ -998,7 +1070,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print()
         sys.exit(130)
-    except (ConnectionError, OSError) as exc:
+    except (ConnectionError, OSError, ConfigError) as exc:
         sys.exit(f"Error: {exc}")
 
 

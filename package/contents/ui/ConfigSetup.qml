@@ -64,7 +64,8 @@ KCM.SimpleKCM {
         QQC2.Label {
             Kirigami.FormData.label: i18n("Kettle:")
             text: !page.up ? "–"
-                : !page.st.configured ? i18n("Not set up yet")
+                : !page.st.configured ? (page.st.error && page.st.error !== "not_configured"
+                                         ? i18n("Not set up: %1", page.st.error) : i18n("Not set up yet"))
                 : page.st.connected ? i18n("%1 - connected", page.st.name)
                 : i18n("%1 - not reachable (%2)", page.st.name, page.st.error || "?")
             wrapMode: Text.Wrap

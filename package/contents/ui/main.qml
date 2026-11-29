@@ -28,9 +28,12 @@ PlasmoidItem {
     readonly property bool connected: !!(st && st.connected)
     readonly property var roles: st && st.roles ? st.roles : ({})
     readonly property string kettleName: st && st.name ? st.name : i18n("Kettle")
-    readonly property bool heating: val("power") === true
+    // While offline the backend still holds the kettle's last values, so only
+    // trust them when connected (otherwise reconnecting after the kettle was
+    // unplugged mid-heat would look like "heating finished").
+    readonly property bool heating: connected && val("power") === true
     // keep-warm is on if its switch is on, or the kettle reports a "warm" status
-    readonly property bool keepingWarm: val("keep_warm") === true || String(val("status")) === "warm"
+    readonly property bool keepingWarm: connected && (val("keep_warm") === true || String(val("status")) === "warm")
     // the kettle can keep water warm if any keep-warm setting is mapped
     readonly property bool canKeepWarm: has("keep_warm") || has("warm_time") || has("keep_warm_temp")
     readonly property var tempNow: val("temp_current")

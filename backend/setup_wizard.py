@@ -178,7 +178,7 @@ def credentials_from_cloud() -> dict | None:
     pause("Do steps A-C above, then press Enter")
     import tinytuya
 
-    prev = (mk.load_config() or {}).get("cloud", {})
+    prev = mk.load_config_safe().get("cloud") or {}
     key = ask("Access ID / Client ID", prev.get("apiKey"))
     secret = ask("Access Secret / Client Secret", prev.get("apiSecret") and "(keep saved secret)", secret=True)
     if secret == "(keep saved secret)":
@@ -562,7 +562,12 @@ nothing is saved until the end.''')}""")
         fail("tinytuya is not installed. Please run install.sh first.")
         sys.exit(1)
 
-    old = mk.load_config() or {}
+    try:
+        old = mk.load_config() or {}
+    except mk.ConfigError as exc:
+        warn(f"Ignoring the current settings: {exc}")
+        warn("They will be replaced when you finish this wizard.")
+        old = {}
     stopped_service = False
     if mk.service_running():
         # The kettle allows few connections; pause our own service while testing.
