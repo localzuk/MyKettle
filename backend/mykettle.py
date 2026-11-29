@@ -37,7 +37,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-__version__ = "0.1.2"
+__version__ = "0.2.0"
 
 APP = "mykettle"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP
@@ -69,7 +69,7 @@ CODE_HINTS: dict[str, list[str]] = {
     "power":          ["switch", "start", "switch_boil", "boil", "switch_1", "power", "heat_switch"],
     "temp_current":   ["temp_current", "cur_temp", "temp_cur", "water_temp", "temp_current_c", "temperature"],
     "temp_set":       ["temp_set", "temp_boiling_c", "temp_setting", "set_temp", "target_temp", "temp_set_c", "temp_boil"],
-    "keep_warm":      ["switch_keep_warm", "keep_warm", "warm_switch", "keep_warm_switch", "switch_warm", "insulation"],
+    "keep_warm":      ["switch_keep_warm", "keep_warm", "warm_switch", "keep_warm_switch", "switch_warm", "insulation", "warm"],
     "keep_warm_temp": ["temp_keep_warm", "keep_warm_temp", "warm_temp", "temp_warm", "warm_temp_set"],
     "warm_time":      ["warm_time", "keep_warm_time", "warm_duration", "keep_time"],
     "mode":           ["work_type", "work_mode", "mode"],

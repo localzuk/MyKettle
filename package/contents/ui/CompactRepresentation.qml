@@ -86,11 +86,11 @@ MouseArea {
 
             // "needs attention" marker
             Kirigami.Icon {
-                visible: root.daemonChecked && (!root.ready || !root.connected)
+                visible: root.daemonChecked && !root.ready   // setup needed (offline just greys the icon)
                 anchors { right: parent.right; bottom: parent.bottom }
                 width: Math.round(parent.width / 2.2)
                 height: width
-                source: root.ready ? "network-disconnect" : "dialog-warning"
+                source: "dialog-warning"
             }
         }
 

@@ -12,6 +12,10 @@ import org.kde.kirigami as Kirigami
 
 PlasmaComponents3.ScrollView {
     id: view
+    // fixed default size: the popup asks for its children's size, and a
+    // scroll view sized from its own content width would loop
+    implicitWidth: Kirigami.Units.gridUnit * 15
+    implicitHeight: Kirigami.Units.gridUnit * 15
     contentWidth: availableWidth
     QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
 

@@ -17,6 +17,11 @@ ConfigModel {
         source: "ConfigSetup.qml"
     }
     ConfigCategory {
+        name: i18n("Help")
+        icon: "help-contents"
+        source: "ConfigHelp.qml"
+    }
+    ConfigCategory {
         name: i18n("Licences")
         icon: "license"
         source: "ConfigLicences.qml"

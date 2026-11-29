@@ -1,5 +1,10 @@
 /*
  * Popup: setup guide when not configured, otherwise the kettle controls.
+ *
+ * The kettle drawing is the main control:
+ *   - tap the temperature  -> temperature picker (quick picks, slider, Start)
+ *   - tap the handle       -> start at the set temperature / stop
+ *   - tap the base plate   -> keep-warm picker
  * SPDX-FileCopyrightText: 2026 Tony Ayre <me@tonyayre.net>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -14,10 +19,12 @@ import org.kde.kirigami as Kirigami
 PlasmaExtras.Representation {
     id: full
 
-    Layout.minimumWidth: Kirigami.Units.gridUnit * 18
-    Layout.minimumHeight: Kirigami.Units.gridUnit * 20
-    Layout.preferredWidth: Kirigami.Units.gridUnit * 21
-    Layout.preferredHeight: Kirigami.Units.gridUnit * 30
+    // default size follows the kettle's own shape (82 × 75.5), so the margin is even all round
+    readonly property real pad: Kirigami.Units.largeSpacing
+    Layout.minimumWidth: Kirigami.Units.gridUnit * 10
+    Layout.minimumHeight: (Layout.minimumWidth - pad * 2) * 75.5 / 82 + pad * 2
+    Layout.preferredWidth: Kirigami.Units.gridUnit * 15
+    Layout.preferredHeight: (Layout.preferredWidth - pad * 2) * 75.5 / 82 + pad * 2
     collapseMarginsHint: true
 
     function num(v) {
@@ -27,38 +34,20 @@ PlasmaExtras.Representation {
         const m = String(v).match(/\d+/)
         return m ? Number(m[0]) : undefined
     }
+    readonly property string degUnit: root.unit.replace("°", "")
+    function tempLabel(t) { return root.fmtTemp(num(t)) + degUnit }
 
-    header: PlasmaExtras.PlasmoidHeading {
-        RowLayout {
-            anchors.fill: parent
-            spacing: Kirigami.Units.smallSpacing
-            Kirigami.Heading {
-                Layout.fillWidth: true
-                Layout.leftMargin: Kirigami.Units.smallSpacing
-                level: 3
-                text: root.kettleName
-                elide: Text.ElideRight
-            }
-            Rectangle {
-                visible: root.ready
-                width: Kirigami.Units.smallSpacing * 2
-                height: width
-                radius: width / 2
-                color: root.connected ? Kirigami.Theme.positiveTextColor : Kirigami.Theme.negativeTextColor
-            }
-            PlasmaComponents3.Label {
-                visible: root.ready
-                text: root.connected ? i18n("Connected") : i18n("Offline")
-                opacity: 0.7
-            }
-            PlasmaComponents3.ToolButton {
-                icon.name: "configure"
-                display: PlasmaComponents3.AbstractButton.IconOnly
-                text: i18n("Configure…")
-                onClicked: Plasmoid.internalAction("configure").trigger()
-                PlasmaComponents3.ToolTip.text: text
-                PlasmaComponents3.ToolTip.visible: hovered
-            }
+    // The water-check pop-up lives inside the controls component, so it
+    // registers itself here for requestStart() to reach it.
+    property var waterCheck: null
+
+    // Start, asking "is there water in it?" first if the user turned that on.
+    function requestStart(t) {
+        if (Plasmoid.configuration.confirmStart && waterCheck) {
+            waterCheck.pendingTemp = t
+            waterCheck.open()
+        } else {
+            root.startHeating(t)
         }
     }
 
@@ -76,26 +65,14 @@ PlasmaExtras.Representation {
     Component {
         id: controls
 
-        PlasmaComponents3.ScrollView {
-            id: scroll
-            contentWidth: availableWidth
-            QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
+        Item {
+            id: controlsRoot
 
             ColumnLayout {
-                x: Kirigami.Units.largeSpacing
-                width: scroll.availableWidth - Kirigami.Units.largeSpacing * 2
-                spacing: Kirigami.Units.largeSpacing
+                anchors.fill: parent
+                anchors.margins: full.pad
+                spacing: Kirigami.Units.smallSpacing
 
-                Kirigami.InlineMessage {
-                    Layout.fillWidth: true
-                    visible: !root.connected
-                    type: Kirigami.MessageType.Warning
-                    text: i18n("Can't reach the kettle: %1. The service keeps retrying.", root.st && root.st.error ? root.st.error : i18n("unknown error"))
-                    actions: [
-                        Kirigami.Action { text: i18n("Restart service"); icon.name: "view-refresh"; onTriggered: root.restartService() },
-                        Kirigami.Action { text: i18n("Run setup"); icon.name: "tools-wizard"; onTriggered: root.runSetup() }
-                    ]
-                }
                 Kirigami.InlineMessage {
                     Layout.fillWidth: true
                     visible: root.lastError !== ""
@@ -110,196 +87,287 @@ PlasmaExtras.Representation {
                     visible: root.has("fault") && f !== undefined && f !== 0 && f !== "0" && f !== "" && f !== false && f !== "normal"
                     type: Kirigami.MessageType.Error
                     icon.name: "dialog-warning"
-                    text: i18n("The kettle reports a fault (%1). Check that it has water and sits on its base.", String(f))
+                    text: i18n("The kettle reports a problem. Check that it has water and sits on its base.")
                 }
 
-                TempGauge {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: Kirigami.Units.largeSpacing
-                    implicitWidth: Math.min(Kirigami.Units.gridUnit * 11, full.width * 0.6)
-                    value: root.has("temp_current") ? full.num(root.tempNow) : undefined
-                    target: root.has("temp_set") ? full.num(root.tempTarget) : undefined
-                    active: root.heating
-                    warm: root.keepingWarm
-                    unit: root.unit
-                    caption: root.statusText
+                // the kettle grows and shrinks with the widget
+                Item {
+                    id: kettleArea
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    KettleGauge {
+                        id: kettle
+                        // fills the area; the drawing keeps its shape and centres itself
+                        anchors.fill: parent
+                        offline: !root.connected
+                        value: root.has("temp_current") ? full.num(root.tempNow) : undefined
+                        target: root.has("temp_set") ? full.num(root.tempTarget) : undefined
+                        active: root.heating
+                        warm: root.keepingWarm
+                        unit: root.unit
+
+                        interactive: root.connected && !root.busy
+                        canKeepWarm: root.canKeepWarm
+                        handleTip: root.heating ? i18n("Stop")
+                                 : root.has("temp_set") && root.tempTarget !== undefined
+                                     ? i18n("Start – heat to %1", full.tempLabel(root.tempTarget)) : i18n("Start")
+                        onTemperatureClicked: tempPopup.open()
+                        onHandleClicked: root.heating ? root.stopHeating() : full.requestStart(root.tempTarget)
+                        onBaseClicked: warmPopup.open()
+                        lidEnabled: true
+                        onLidClicked: Plasmoid.internalAction("configure").trigger()
+                    }
                 }
 
                 PlasmaComponents3.Label {
                     Layout.alignment: Qt.AlignHCenter
-                    visible: root.has("remaining") && root.val("remaining") > 0
-                    text: i18n("%1 min remaining", root.val("remaining"))
+                    visible: root.connected && root.has("remaining") && root.val("remaining") > 0
+                    // only build the text when there is a value (avoids an i18n warning on every refresh)
+                    text: visible ? i18n("%1 remaining", root.fmtMinutes(root.val("remaining"))) : ""
                     opacity: 0.8
                 }
+            }
 
-                // ---------------------------------------- start / stop
-                PlasmaComponents3.Button {
-                    id: mainButton
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: Kirigami.Units.gridUnit * 13
-                    Layout.preferredHeight: Kirigami.Units.gridUnit * 2.4
-                    enabled: root.connected && !root.busy
-                    icon.name: root.heating ? "media-playback-stop" : "media-playback-start"
-                    text: root.heating ? i18n("Stop")
-                        : root.has("temp_set") && root.tempTarget !== undefined
-                            ? i18n("Heat to %1", root.fmtTemp(full.num(root.tempTarget)) + root.unit.replace("°", ""))
-                            : i18n("Boil")
-                    font.pixelSize: Kirigami.Theme.defaultFont.pixelSize * 1.2
-                    onClicked: {
-                        if (root.heating) {
-                            root.stopHeating()
-                        } else if (Plasmoid.configuration.confirmStart) {
-                            confirm.visible = true
-                        } else {
-                            root.startHeating(root.tempTarget)
-                        }
-                    }
-                }
-                Kirigami.InlineMessage {
-                    id: confirm
-                    Layout.fillWidth: true
-                    visible: false
-                    type: Kirigami.MessageType.Information
-                    text: i18n("Is there water in the kettle?")
-                    actions: [
-                        Kirigami.Action { text: i18n("Yes, start"); icon.name: "dialog-ok"; onTriggered: { confirm.visible = false; root.startHeating(root.tempTarget) } },
-                        Kirigami.Action { text: i18n("Cancel"); icon.name: "dialog-cancel"; onTriggered: confirm.visible = false }
-                    ]
+            // dims just this widget (not the whole desktop) while a pop-up is open
+            Rectangle {
+                anchors.fill: parent
+                color: Qt.rgba(0, 0, 0, 0.35)
+                opacity: tempPopup.visible || warmPopup.visible || confirmPopup.visible ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: Kirigami.Units.shortDuration } }
+            }
+
+            // ================================================ temperature
+            KettlePopup {
+                id: tempPopup
+                parent: controlsRoot
+                title: i18n("Temperature")
+
+                readonly property var spec: root.has("temp_set") ? root.roles.temp_set : ({})
+                readonly property bool isEnum: spec.type === "Enum"
+                // quick picks: the kettle's own list for Enum targets, otherwise the configured presets
+                readonly property var presets: isEnum ? (spec.range || []) : (root.st ? root.st.boil_presets : [])
+                property var chosen: 100
+
+                onAboutToShow: {
+                    const cur = isEnum ? root.tempTarget : full.num(root.tempTarget)
+                    chosen = (cur !== undefined && cur !== null) ? cur : (presets.length ? presets[presets.length - 1] : 100)
                 }
 
-                // ---------------------------------------- target temperature
-                Kirigami.Separator { Layout.fillWidth: true; visible: root.has("temp_set") }
-                Kirigami.Heading {
-                    visible: root.has("temp_set")
-                    level: 5
-                    text: i18n("Temperature")
-                    opacity: 0.8
-                }
-                PresetRow {
-                    Layout.fillWidth: true
-                    visible: root.has("temp_set")
-                    role: "temp_set"
-                    presets: root.has("temp_set") && root.roles.temp_set.type === "Enum"
-                             ? root.roles.temp_set.range : (root.st ? root.st.boil_presets : [])
-                }
-                RoleSlider {
-                    Layout.fillWidth: true
-                    role: "temp_set"
-                    visible: root.has("temp_set") && root.roles.temp_set.type === "Integer"
-                }
-
-                // ---------------------------------------- keep warm
-                Kirigami.Separator {
-                    Layout.fillWidth: true
-                    visible: root.has("keep_warm") || root.has("keep_warm_temp")
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.has("keep_warm")
-                    Kirigami.Icon { source: "temperature-warm"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
-                    PlasmaComponents3.Label { text: i18n("Keep warm"); Layout.fillWidth: true }
-                    PlasmaComponents3.Switch {
-                        checked: root.keepingWarm
-                        enabled: root.connected && !root.busy
-                        onToggled: root.setRole("keep_warm", checked)
-                    }
-                }
                 PlasmaComponents3.Label {
-                    visible: root.has("keep_warm_temp")
-                    text: i18n("Keep-warm temperature")
-                    opacity: 0.8
+                    Layout.alignment: Qt.AlignHCenter
+                    text: full.tempLabel(tempPopup.chosen)
+                    font.pixelSize: Kirigami.Theme.defaultFont.pixelSize * 2.4
+                    font.weight: Font.DemiBold
+                    font.features: { "tnum": 1 }
                 }
-                PresetRow {
+                RowLayout {   // one evenly spaced row, so it always fits the card
                     Layout.fillWidth: true
-                    visible: root.has("keep_warm_temp")
-                    role: "keep_warm_temp"
-                    presets: root.has("keep_warm_temp") && root.roles.keep_warm_temp.type === "Enum"
-                             ? root.roles.keep_warm_temp.range : (root.st ? root.st.warm_presets : [])
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.has("warm_time")
-                    PlasmaComponents3.Label { text: i18n("Keep warm for"); Layout.fillWidth: true }
-                    // Only built when the kettle has the setting (Plasma's ComboBox
-                    // logs a harmless binding-loop warning whenever it exists).
-                    Loader {
-                        active: root.has("warm_time") && root.roles.warm_time.type === "Enum"
-                        visible: active
-                        sourceComponent: PlasmaComponents3.ComboBox {
-                            readonly property var options: root.roles.warm_time.range || []
-                            model: options
-                            currentIndex: options.indexOf(String(root.val("warm_time")))
-                            onActivated: index => root.setRole("warm_time", options[index])
-                        }
-                    }
-                    PlasmaComponents3.SpinBox {
-                        visible: root.has("warm_time") && root.roles.warm_time.type === "Integer"
-                        from: visible ? (root.roles.warm_time.min || 0) : 0
-                        to: visible ? (root.roles.warm_time.max || 720) : 720
-                        stepSize: visible ? (root.roles.warm_time.step || 1) : 1
-                        value: visible ? (root.val("warm_time") || 0) : 0
-                        textFromValue: (v) => v + " " + (root.has("warm_time") && root.roles.warm_time.unit ? root.roles.warm_time.unit : i18n("min"))
-                        valueFromText: (t) => parseInt(t)
-                        onValueModified: warmDelay.restart()
-                        Timer { id: warmDelay; interval: 700; onTriggered: root.setRole("warm_time", parent.value) }
-                    }
-                }
-
-                // ---------------------------------------- mode
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.has("mode")
-                    PlasmaComponents3.Label { text: i18n("Mode"); Layout.fillWidth: true }
-                    Loader {
-                        active: root.has("mode")
-                        visible: active
-                        sourceComponent: PlasmaComponents3.ComboBox {
-                            // value = raw Tuya enum, text = readable label
-                            model: (root.roles.mode.range || []).map(v => ({ value: String(v), text: root.humanize(v) }))
-                            textRole: "text"
-                            valueRole: "value"
-                            currentIndex: indexOfValue(String(root.val("mode")))
-                            onActivated: index => root.setRole("mode", currentValue)
-                        }
-                    }
-                }
-
-                // ---------------------------------------- raw data points
-                PlasmaComponents3.ToolButton {
-                    id: detailsBtn
-                    Layout.alignment: Qt.AlignLeft
-                    checkable: true
-                    icon.name: checked ? "arrow-down" : "arrow-right"
-                    text: i18n("All data points")
-                    opacity: 0.8
-                }
-                ColumnLayout {
-                    visible: detailsBtn.checked
-                    Layout.fillWidth: true
-                    spacing: 0
+                    spacing: Kirigami.Units.smallSpacing
+                    uniformCellSizes: true
                     Repeater {
-                        model: {
-                            if (!root.st || !root.st.dps) return []
-                            const byDp = {}
-                            for (const r in root.roles) byDp[root.roles[r].dp] = r
-                            return Object.keys(root.st.dps).sort((a, b) => Number(a) - Number(b)).map(k => ({
-                                dp: k, role: byDp[k] || "", value: JSON.stringify(root.st.dps[k])
-                            }))
-                        }
-                        delegate: Item {
+                        model: tempPopup.presets
+                        delegate: PlasmaComponents3.Button {
                             Layout.fillWidth: true
-                            implicitHeight: dpRow.implicitHeight
-                            RowLayout {
-                                id: dpRow
-                                anchors.fill: parent
-                                PlasmaComponents3.Label { text: "DP " + modelData.dp; Layout.preferredWidth: Kirigami.Units.gridUnit * 3; font: Kirigami.Theme.smallFont }
-                                PlasmaComponents3.Label { text: modelData.value; Layout.fillWidth: true; elide: Text.ElideRight; font.family: "monospace"; font.pointSize: Kirigami.Theme.smallFont.pointSize }
-                                PlasmaComponents3.Label { text: modelData.role; opacity: 0.6; font: Kirigami.Theme.smallFont }
-                            }
+                            Layout.minimumWidth: 0
+                            text: full.tempLabel(modelData).replace(full.degUnit, "")
+                            checkable: true
+                            checked: String(tempPopup.chosen) === String(modelData)
+                                     || full.num(tempPopup.chosen) === full.num(modelData)
+                            onClicked: tempPopup.chosen = modelData
                         }
                     }
                 }
-                Item { Layout.fillHeight: true }
+                PlasmaComponents3.Slider {
+                    Layout.fillWidth: true
+                    visible: !tempPopup.isEnum
+                    from: tempPopup.spec.min !== undefined ? Math.max(tempPopup.spec.min, 30) : 40
+                    to: tempPopup.spec.max !== undefined ? tempPopup.spec.max : 100
+                    stepSize: Math.max(1, tempPopup.spec.step || 1)
+                    snapMode: PlasmaComponents3.Slider.SnapAlways
+                    value: full.num(tempPopup.chosen) || to
+                    onMoved: tempPopup.chosen = Math.round(value)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    PlasmaComponents3.Button {
+                        text: i18n("Cancel")
+                        flat: true
+                        onClicked: tempPopup.close()
+                    }
+                    PlasmaComponents3.Button {
+                        text: root.heating ? i18n("Change") : i18n("Save")
+                        icon.name: "document-save"
+                        visible: root.has("temp_set")
+                        onClicked: {
+                            root.setRole("temp_set", root.tempValueFor("temp_set", tempPopup.chosen))
+                            tempPopup.close()
+                        }
+                    }
+                    PlasmaComponents3.Button {
+                        visible: !root.heating
+                        text: i18n("Start")
+                        icon.name: "media-playback-start"
+                        highlighted: true
+                        onClicked: {
+                            tempPopup.close()
+                            full.requestStart(tempPopup.chosen)
+                        }
+                    }
+                }
+            }
+
+            // ================================================ keep warm
+            KettlePopup {
+                id: warmPopup
+                parent: controlsRoot
+                title: i18n("Keep warm")
+
+                readonly property var timeSpec: root.has("warm_time") ? root.roles.warm_time : null
+                readonly property var tempSpec: root.has("keep_warm_temp") ? root.roles.keep_warm_temp : null
+                // duration choices in minutes (or the kettle's own list for Enum durations)
+                readonly property var durations: {
+                    if (!timeSpec) return []
+                    if (timeSpec.type === "Enum") return timeSpec.range || []
+                    const lo = Math.max(1, timeSpec.min || 0), hi = timeSpec.max || 360
+                    let opts = [30, 60, 90, 120, 180, 240, 360].filter(m => m >= lo && m <= hi)
+                    if (opts.indexOf(hi) < 0 && hi <= 720) opts.push(hi)
+                    return opts
+                }
+                property var chosenTime: 0       // 0 = off
+                property var chosenTemp: undefined
+
+                // short labels so the choices fit on one row: 30 min, 1 h, 1½ h, 2 h
+                function label(d) {
+                    if (timeSpec && timeSpec.type === "Enum") return root.humanize(d)
+                    const m = Math.round(Number(d) || 0)
+                    if (m >= 60 && m % 60 === 30) return i18n("%1½ h", Math.floor(m / 60))
+                    return root.fmtMinutes(m)
+                }
+                onAboutToShow: {
+                    const t = root.val("warm_time")
+                    const on = root.keepingWarm || (root.has("warm_time") && Number(t) > 0 && !root.has("keep_warm"))
+                    chosenTime = on ? (t && Number(t) > 0 ? t : (durations.length ? durations[Math.min(1, durations.length - 1)] : 1)) : 0
+                    chosenTemp = root.val("keep_warm_temp")
+                }
+
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: warmPopup.chosenTime === 0
+                        ? i18n("Keep warm is off.")
+                        : warmPopup.timeSpec ? i18n("Keep the water warm for %1 after it heats.", warmPopup.label(warmPopup.chosenTime))
+                                             : i18n("Keep the water warm after it heats.")
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: Kirigami.Units.smallSpacing
+                    PlasmaComponents3.Button {
+                        text: i18n("Off")
+                        checkable: true
+                        checked: warmPopup.chosenTime === 0
+                        onClicked: warmPopup.chosenTime = 0
+                    }
+                    PlasmaComponents3.Button {   // kettles with an on/off switch but no duration
+                        visible: !warmPopup.timeSpec
+                        text: i18n("On")
+                        checkable: true
+                        checked: warmPopup.chosenTime !== 0
+                        onClicked: warmPopup.chosenTime = 1
+                    }
+                    Repeater {
+                        model: warmPopup.durations
+                        delegate: PlasmaComponents3.Button {
+                            text: warmPopup.label(modelData)
+                            checkable: true
+                            checked: String(warmPopup.chosenTime) === String(modelData)
+                            onClicked: warmPopup.chosenTime = modelData
+                        }
+                    }
+                }
+                PlasmaComponents3.Label {
+                    visible: warmPopup.tempSpec !== null && warmPopup.chosenTime !== 0
+                    text: i18n("Keep it at")
+                    opacity: 0.8
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    visible: warmPopup.tempSpec !== null && warmPopup.chosenTime !== 0
+                    spacing: Kirigami.Units.smallSpacing
+                    Repeater {
+                        model: warmPopup.tempSpec
+                               ? (warmPopup.tempSpec.type === "Enum" ? warmPopup.tempSpec.range : (root.st ? root.st.warm_presets : []))
+                               : []
+                        delegate: PlasmaComponents3.Button {
+                            width: Math.max(implicitWidth, Kirigami.Units.gridUnit * 3)
+                            text: full.tempLabel(modelData).replace(full.degUnit, "")
+                            checkable: true
+                            checked: full.num(warmPopup.chosenTemp) === full.num(modelData)
+                            onClicked: warmPopup.chosenTemp = modelData
+                        }
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    PlasmaComponents3.Button {
+                        text: i18n("Cancel")
+                        flat: true
+                        onClicked: warmPopup.close()
+                    }
+                    PlasmaComponents3.Button {
+                        text: i18n("Save")
+                        icon.name: "dialog-ok"
+                        highlighted: true
+                        onClicked: {
+                            const on = warmPopup.chosenTime !== 0
+                            const v = {}
+                            if (warmPopup.tempSpec && on && warmPopup.chosenTemp !== undefined)
+                                v.keep_warm_temp = root.tempValueFor("keep_warm_temp", warmPopup.chosenTemp)
+                            if (warmPopup.timeSpec && (on || !root.has("keep_warm")))
+                                v.warm_time = on ? warmPopup.chosenTime : (warmPopup.timeSpec.type === "Enum" ? warmPopup.durations[0] : 0)
+                            if (root.has("keep_warm"))
+                                v.keep_warm = on
+                            root.setValues(v)
+                            warmPopup.close()
+                        }
+                    }
+                }
+            }
+
+            // ================================================ water check
+            KettlePopup {
+                id: confirmPopup
+                parent: controlsRoot
+                title: i18n("Is there water in the kettle?")
+                property var pendingTemp
+                Component.onCompleted: full.waterCheck = confirmPopup
+                Component.onDestruction: if (full.waterCheck === confirmPopup) full.waterCheck = null
+                PlasmaComponents3.Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: i18n("Only start the kettle when it has water in it and is sitting on its base.")
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Item { Layout.fillWidth: true }
+                    PlasmaComponents3.Button {
+                        text: i18n("Cancel")
+                        flat: true
+                        onClicked: confirmPopup.close()
+                    }
+                    PlasmaComponents3.Button {
+                        text: i18n("Yes, start")
+                        icon.name: "media-playback-start"
+                        highlighted: true
+                        onClicked: {
+                            confirmPopup.close()
+                            root.startHeating(confirmPopup.pendingTemp)
+                        }
+                    }
+                }
             }
         }
     }

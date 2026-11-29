@@ -70,14 +70,46 @@ KCM.SimpleKCM {
             wrapMode: Text.Wrap
             Layout.maximumWidth: Kirigami.Units.gridUnit * 22
         }
-        QQC2.Label {
-            Kirigami.FormData.label: i18n("Mapped controls:")
+        // ---- data points: what the kettle reports, and which control uses each one
+        Kirigami.Heading {
+            Kirigami.FormData.isSection: true
             visible: page.up && page.st.configured
+            text: i18n("Data points")
+            level: 3
+        }
+        QQC2.Label {
+            visible: page.up && page.st.configured
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+            wrapMode: Text.Wrap
+            opacity: 0.75
+            text: i18n("The raw values your kettle reports, and which widget control uses each one. Useful for troubleshooting; run the setup wizard to change the mapping.")
+        }
+        QQC2.Label {
+            visible: page.up && page.st.configured
+            font.family: "monospace"
+            textFormat: Text.PlainText
+            readonly property var names: ({
+                "power": i18n("start / stop"), "temp_current": i18n("water temperature"),
+                "temp_set": i18n("target temperature"), "keep_warm": i18n("keep warm on/off"),
+                "keep_warm_temp": i18n("keep-warm temperature"), "warm_time": i18n("keep-warm time"),
+                "mode": i18n("mode"), "status": i18n("status"), "remaining": i18n("time remaining"),
+                "fault": i18n("fault")
+            })
             text: {
                 if (!page.st || !page.st.roles) return ""
-                return Object.keys(page.st.roles).map(r => r + " → DP " + page.st.roles[r].dp).join("\n")
+                const byDp = {}
+                for (const r in page.st.roles) byDp[page.st.roles[r].dp] = r
+                const dps = page.st.dps || {}
+                const keys = Object.keys(dps).length ? Object.keys(dps) : Object.keys(byDp)
+                keys.sort((a, b) => Number(a) - Number(b))
+                const rows = keys.map(k => {
+                    const v = k in dps ? JSON.stringify(dps[k]) : "–"
+                    const role = byDp[k] ? (names[byDp[k]] || byDp[k]) : i18n("(not used)")
+                    return ("DP " + k).padEnd(7) + v.padEnd(12) + role
+                })
+                if (!Object.keys(dps).length) rows.push("", i18n("No live values: the kettle is offline."))
+                return rows.join("\n")
             }
-            font.family: "monospace"
         }
 
         Kirigami.Heading {

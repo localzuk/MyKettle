@@ -29,7 +29,10 @@ PlasmoidItem {
     readonly property var roles: st && st.roles ? st.roles : ({})
     readonly property string kettleName: st && st.name ? st.name : i18n("Kettle")
     readonly property bool heating: val("power") === true
-    readonly property bool keepingWarm: val("keep_warm") === true
+    // keep-warm is on if its switch is on, or the kettle reports a "warm" status
+    readonly property bool keepingWarm: val("keep_warm") === true || String(val("status")) === "warm"
+    // the kettle can keep water warm if any keep-warm setting is mapped
+    readonly property bool canKeepWarm: has("keep_warm") || has("warm_time") || has("keep_warm_temp")
     readonly property var tempNow: val("temp_current")
     readonly property var tempTarget: val("temp_set")
     readonly property string unit: (has("temp_current") && roles.temp_current.unit) ? roles.temp_current.unit
@@ -45,6 +48,24 @@ PlasmoidItem {
         const n = Number(t)
         return isNaN(n) ? String(t) : (Math.round(n) + "°")
     }
+    // plain-language names for common Tuya kettle states
+    function friendlyStatus(s) {
+        const names = {
+            "standby": i18n("Ready"), "idle": i18n("Ready"), "free": i18n("Ready"),
+            "heating": i18n("Heating"), "boiling": i18n("Boiling"),
+            "cooling": i18n("Cooling down"), "warm": i18n("Keeping warm"), "keep_warm": i18n("Keeping warm"),
+            "done": i18n("Ready"), "finish": i18n("Ready")
+        }
+        const k = String(s).toLowerCase()
+        return names[k] !== undefined ? names[k] : humanize(s)
+    }
+    // "90 min" -> "1 h 30 min"
+    function fmtMinutes(m) {
+        m = Math.round(Number(m) || 0)
+        if (m < 60) return i18n("%1 min", m)
+        const h = Math.floor(m / 60), r = m % 60
+        return r ? i18n("%1 h %2 min", h, r) : i18n("%1 h", h)
+    }
     function humanize(s) {
         if (s === undefined || s === null) return ""
         s = String(s).replace(/_/g, " ")
@@ -56,7 +77,7 @@ PlasmoidItem {
         if (!backendInstalled) return i18n("Backend not installed")
         if (!daemonUp) return i18n("Background service is not running")
         if (!configured) return i18n("Setup required")
-        if (!connected) return i18n("Can't reach the kettle")
+        if (!connected) return i18n("Offline")
         if (heating) {
             return has("temp_set") && tempTarget !== undefined
                 ? i18n("Heating to %1", fmtTemp(tempTarget) + unit.replace("°", ""))
@@ -66,8 +87,8 @@ PlasmoidItem {
             return has("keep_warm_temp") ? i18n("Keeping warm at %1", fmtTemp(val("keep_warm_temp")) + unit.replace("°", ""))
                                          : i18n("Keeping warm")
         }
-        if (has("status") && val("status") !== undefined) return humanize(val("status"))
-        return i18n("Idle")
+        if (has("status") && val("status") !== undefined) return friendlyStatus(val("status"))
+        return i18n("Ready")
     }
 
     // ------------------------------------------------------- plasmoid setup
@@ -77,6 +98,7 @@ PlasmoidItem {
     toolTipMainText: kettleName
     toolTipSubText: {
         let s = statusText
+        if (ready && daemonUp && !connected) s = i18n("Offline – reconnects automatically when the kettle is plugged in")
         if (ready && connected && tempNow !== undefined) s = i18n("Water: %1", fmtTemp(tempNow) + unit.replace("°", "")) + "\n" + s
         if (ready && connected && Plasmoid.configuration.middleClickToggles)
             s += "\n" + (heating ? i18n("Middle-click to stop") : i18n("Middle-click to start"))

@@ -160,12 +160,19 @@ Right-click your panel or desktop → **Add or Manage Widgets…** → search **
 |---|---|
 | **Left-click** the panel icon | open the controls |
 | **Middle-click** the panel icon | start / stop heating (can be turned off in settings) |
-| Icon colour | grey = offline, normal = idle, **red and pulsing** = heating, **amber** = keeping warm |
+| Icon colour | grey = offline, normal = ready, **red and pulsing** = heating, **amber** = keeping warm |
 | Right-click | Start/Stop, Run Setup Wizard, Restart Backend Service, Open Setup Guide |
 
-The popup shows the live temperature dial, a **Heat to … / Stop** button, temperature presets with a fine slider, the keep-warm switch, keep-warm temperature and duration, mode, any fault messages, and a list of *All data points* for troubleshooting.
+The popup shows a drawing of the kettle. The water rises and changes colour with the temperature, and you control the kettle by tapping its parts:
 
-When the water is ready you get a desktop notification. You can turn this off in the settings.
+| Tap | What it does |
+|---|---|
+| **The temperature** | choose how hot: 40 / 55 / 80 / 90 / 100° or the slider, then *Save* or *Start* |
+| **The handle** | heat to the temperature already set; tap again to stop |
+| **The base** | keep the water warm afterwards, and for how long |
+| **The lid** | open the settings |
+
+When the kettle is unplugged the popup simply shows **Offline**, and it reconnects by itself. When the water is ready you get a desktop notification; you can turn this off in the settings. *Configure MyKettle… → Help* has a short illustrated guide, and *Kettle Setup* lists the raw data points the kettle reports, for troubleshooting.
 
 ---
 
