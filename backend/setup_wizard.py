@@ -495,21 +495,53 @@ def map_datapoints(cfg: dict, dps: dict, mapping: dict, previous: dict | None = 
 def verify_power(cfg: dict):
     if not yes("Do a quick test: switch heating ON for 3 seconds and OFF again? (only with water in the kettle!)", False):
         return
-    spec = cfg["roles"]["power"]
+    dp = int(cfg["roles"]["power"]["dp"])
+    d = None
+    on_sent = on_ok = False
+    off_ok = True
     try:
-        k = mk.Kettle(cfg)
-        d = k._make_device()
+        d = mk.Kettle(cfg)._make_device()
         d.set_socketPersistent(False)
-        d.set_value(int(spec["dp"]), True)
-        time.sleep(3)
-        d.set_value(int(spec["dp"]), False)
-        d.close()
-        if yes("Did the kettle switch on (light/beep) and back off?", True):
-            ok("Power control confirmed.")
+        on_sent = True   # from here on the kettle may be heating, even if the reply says otherwise
+        err = mk.tuya_error(d.set_value(dp, True))
+        if err:
+            fail(f"the kettle did not accept the ON command: {mk.friendly_error(err)}")
         else:
-            warn("Then the power DP is probably wrong - re-run `mykettle setup` and use 'Learn it'.")
+            on_ok = True
+            time.sleep(3)
     except Exception as exc:  # noqa: BLE001
         fail(f"test failed: {exc}")
+    finally:
+        # Always switch it off again - also when Ctrl+C interrupts the 3 seconds.
+        if on_sent:
+            off_ok = switch_off(d, dp)
+        if d is not None:
+            try:
+                d.close()
+            except Exception:  # noqa: BLE001
+                pass
+    if not (on_ok and off_ok):
+        return
+    if yes("Did the kettle switch on (light/beep) and back off?", True):
+        ok("Power control confirmed.")
+    else:
+        warn("Then the power DP is probably wrong - re-run `mykettle setup` and use 'Learn it'.")
+
+
+def switch_off(d, dp: int) -> bool:
+    """Send heating OFF, retrying; shout if it can't be confirmed."""
+    err = "no connection"
+    for attempt in range(3):
+        try:
+            err = mk.tuya_error(d.set_value(dp, False))
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc) or exc.__class__.__name__
+        if not err:
+            return True
+        time.sleep(1)
+    fail(f"Could not switch the kettle off: {mk.friendly_error(err)}")
+    print(f"  {R}{B}The kettle may still be heating - switch it off on the kettle itself now!{N}")
+    return False
 
 
 # --------------------------------------------------------------------------

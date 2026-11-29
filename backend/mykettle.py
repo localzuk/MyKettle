@@ -235,15 +235,33 @@ def to_raw(spec: dict, value):
 # --------------------------------------------------------------------------
 # Kettle connection (one background thread owns the tinytuya socket)
 # --------------------------------------------------------------------------
+class Command:
+    """A batch of (dp, raw) writes, sent in order by the worker thread."""
+
+    def __init__(self, pairs: list[tuple[str, object]]):
+        self.pairs = pairs
+        self.done = threading.Event()
+        self.error: str | None = None
+        self.cancelled = False
+
+    def finish(self, error: str | None = None):
+        if error and not self.error:
+            self.error = error
+        self.done.set()
+
+
 class Kettle:
     HEARTBEAT = 9          # seconds between heartbeats
     FULL_POLL = 30         # seconds between full status queries
     STALE = 35             # reconnect if nothing received for this long
+    SEND_TIMEOUT = 10      # how long an API call waits for its command to be sent
+    PENDING_TTL = 6        # show a sent-but-unconfirmed value for this long
 
     def __init__(self, cfg: dict | None):
         self.cfg = cfg or {}
         self.lock = threading.Lock()
-        self.dps: dict = {}
+        self.dps: dict = {}             # what the kettle last reported
+        self.pending: dict = {}         # dp -> (raw, sent_at): sent, not yet confirmed by the kettle
         self.connected = False
         self.error: str | None = None if config_ready(cfg) else "not_configured"
         self.updated: float | None = None
@@ -263,11 +281,16 @@ class Kettle:
         self.stop_evt.set()
         if self.thread:
             self.thread.join(timeout=5)
+        self._fail_queued("the service is restarting")
 
     # -- public api -------------------------------------------------------
     def snapshot(self) -> dict:
         with self.lock:
             dps = dict(self.dps)
+            now = time.time()
+            # unconfirmed values expire, so a command the kettle ignored stops showing
+            self.pending = {dp: p for dp, p in self.pending.items() if now - p[1] <= self.PENDING_TTL}
+            pending = {dp: p[0] for dp, p in self.pending.items()}
             connected, error, updated = self.connected, self.error, self.updated
         roles_out = {}
         for role, spec in self.cfg.get("roles", {}).items():
@@ -278,7 +301,11 @@ class Kettle:
                 for k in ("min", "max", "step"):
                     if k in spec and sc != 1:
                         out[k] = spec[k] / sc
-            out["value"] = to_display(spec, dps.get(spec["dp"]))
+            if spec["dp"] in pending:
+                out["value"] = to_display(spec, pending[spec["dp"]])
+                out["pending"] = True   # sent, but the kettle hasn't confirmed it yet
+            else:
+                out["value"] = to_display(spec, dps.get(spec["dp"]))
             roles_out[role] = out
         return {
             "ok": True,
@@ -294,8 +321,8 @@ class Kettle:
             "warm_presets": self.cfg.get("warm_presets", DEFAULT_WARM_PRESETS),
         }
 
-    def queue_values(self, values: list[tuple[str, object]]) -> list[tuple[str, object]]:
-        """values: ordered list of (role-or-dp, nice value). Returns raw pairs."""
+    def resolve_values(self, values: list[tuple[str, object]]) -> list[tuple[str, object]]:
+        """values: ordered list of (role-or-dp, nice value). Returns raw (dp, value) pairs."""
         roles = self.cfg.get("roles", {})
         raw_pairs = []
         for key, value in values:
@@ -308,14 +335,49 @@ class Kettle:
                 raw_pairs.append((str(key), value))
             else:
                 raise ValueError(f"unknown role or DP '{key}'")
+        return raw_pairs
+
+    def queue_values(self, values: list[tuple[str, object]]) -> list[tuple[str, object]]:
+        """Send values and wait until they have actually gone out to the kettle.
+
+        Raises RuntimeError if the kettle is offline or a write fails, so the
+        caller never reports success for a command that wasn't sent.
+        """
+        raw_pairs = self.resolve_values(values)
         if not self.connected:
             raise RuntimeError("kettle is not connected")
-        for dp, raw in raw_pairs:
-            self.cmdq.put((dp, raw))
-        with self.lock:  # optimistic update; the kettle will confirm
-            for dp, raw in raw_pairs:
-                self.dps[dp] = raw
+        cmd = Command(raw_pairs)
+        self.cmdq.put(cmd)
+        if not cmd.done.wait(self.SEND_TIMEOUT):
+            cmd.cancelled = True   # don't send it later, after the user has given up
+            raise RuntimeError("the kettle did not respond in time")
+        if cmd.error:
+            raise RuntimeError(f"could not send to the kettle: {cmd.error}")
         return raw_pairs
+
+    def _fail_queued(self, error: str):
+        while True:
+            try:
+                self.cmdq.get_nowait().finish(error)
+            except queue.Empty:
+                return
+
+    def _send(self, d, cmd: Command):
+        if cmd.cancelled:
+            return cmd.finish("cancelled")
+        try:
+            for dp, raw in cmd.pairs:
+                log.info("set dp %s = %r", dp, raw)
+                err = tuya_error(d.set_value(int(dp) if dp.isdigit() else dp, raw, nowait=True))
+                if err:
+                    # stop here: e.g. don't switch on if setting the temperature failed
+                    raise ConnectionError(err)
+                with self.lock:
+                    self.pending[dp] = (raw, time.time())
+        except Exception as exc:
+            cmd.finish(friendly_error(str(exc) or exc.__class__.__name__))
+            raise   # the connection is suspect: reconnect
+        cmd.finish()
 
     # -- worker -----------------------------------------------------------
     def _make_device(self):
@@ -338,7 +400,13 @@ class Kettle:
         if not isinstance(dps, dict):
             return False
         with self.lock:
-            self.dps.update({str(k): v for k, v in dps.items()})
+            for k, v in dps.items():
+                k = str(k)
+                self.dps[k] = v
+                # confirmed. (An older value arriving first, e.g. a status reply already
+                # in flight, leaves the pending value to be confirmed or expire.)
+                if k in self.pending and self.pending[k][0] == v:
+                    del self.pending[k]
             self.updated = time.time()
         return True
 
@@ -367,9 +435,7 @@ class Kettle:
                     # 1. send queued commands
                     try:
                         while True:
-                            dp, raw = self.cmdq.get_nowait()
-                            log.info("set dp %s = %r", dp, raw)
-                            d.set_value(int(dp) if dp.isdigit() else dp, raw, nowait=True)
+                            self._send(d, self.cmdq.get_nowait())
                             last_hb = time.time()
                     except queue.Empty:
                         pass
@@ -395,6 +461,10 @@ class Kettle:
                 msg = friendly_error(str(exc) or exc.__class__.__name__)
                 log.warning("connection problem: %s (retry in %ss)", msg, backoff)
                 self._set_state(False, msg)
+                with self.lock:
+                    self.pending.clear()
+                # never send old commands after reconnecting (minutes later, possibly)
+                self._fail_queued(msg)
             finally:
                 if d is not None:
                     try:
@@ -403,6 +473,13 @@ class Kettle:
                         pass
             self.stop_evt.wait(backoff)
             backoff = min(backoff * 2, 30)
+
+
+def tuya_error(reply) -> str | None:
+    """tinytuya reports most failures by *returning* an error dict, not raising."""
+    if isinstance(reply, dict) and ("Error" in reply or "Err" in reply):
+        return str(reply.get("Error") or f"error {reply.get('Err')}")
+    return None
 
 
 def friendly_error(msg: str) -> str:
@@ -613,12 +690,20 @@ def cmd_set(args):
         print(json.dumps(r))
         sys.exit(0 if r.get("ok") else 1)
     k = Kettle(cfg)
-    k.connected = True
-    pairs = k.queue_values([(args.key, value)])
+    try:
+        pairs = k.resolve_values([(args.key, value)])
+    except ValueError as exc:
+        sys.exit(f"Error: {exc}")
     d = k._make_device()
-    for dp, raw in pairs:
-        print(d.set_value(int(dp), raw))
-    d.close()
+    try:
+        for dp, raw in pairs:
+            reply = d.set_value(int(dp) if dp.isdigit() else dp, raw)
+            err = tuya_error(reply)
+            if err:
+                sys.exit(f"Error: {friendly_error(err)}")
+            print(json.dumps(reply) if reply is not None else "ok")
+    finally:
+        d.close()
 
 
 def cmd_scan(args):

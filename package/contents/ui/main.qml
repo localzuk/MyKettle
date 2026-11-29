@@ -157,7 +157,9 @@ PlasmoidItem {
             if (code === 200 && data) {
                 daemonUp = true
                 backendInstalled = true
-                const wasHeating = heating
+                // only count heating the kettle itself confirmed: a start it ignored
+                // must not turn into "your water is ready" when it expires
+                const wasHeating = heating && !(roles.power && roles.power.pending)
                 st = data
                 checkReady(wasHeating)
             } else {
@@ -211,7 +213,23 @@ PlasmoidItem {
     function togglePower() {
         if (!ready || !connected) return
         if (heating) stopHeating()
-        else startHeating(tempTarget)
+        else requestStart(tempTarget)
+    }
+
+    // Every start from the UI goes through here, so the optional
+    // "Is there water in the kettle?" check can't be bypassed (middle-click,
+    // context menu, handle, temperature picker). The question lives in the
+    // popup, so open it if it is closed.
+    property bool waterCheckPending: false
+    property var waterCheckTemp
+    function requestStart(t) {
+        if (Plasmoid.configuration.confirmStart) {
+            waterCheckTemp = t
+            waterCheckPending = true
+            expanded = true
+        } else {
+            startHeating(t)
+        }
     }
 
     // "water is ready" notification
@@ -290,5 +308,6 @@ PlasmoidItem {
     }
     onExpandedChanged: {
         if (root.expanded) root.refresh()
+        else waterCheckPending = false   // closing the popup cancels an unanswered water check
     }
 }

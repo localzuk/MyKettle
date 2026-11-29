@@ -37,19 +37,6 @@ PlasmaExtras.Representation {
     readonly property string degUnit: root.unit.replace("°", "")
     function tempLabel(t) { return root.fmtTemp(num(t)) + degUnit }
 
-    // The water-check pop-up lives inside the controls component, so it
-    // registers itself here for requestStart() to reach it.
-    property var waterCheck: null
-
-    // Start, asking "is there water in it?" first if the user turned that on.
-    function requestStart(t) {
-        if (Plasmoid.configuration.confirmStart && waterCheck) {
-            waterCheck.pendingTemp = t
-            waterCheck.open()
-        } else {
-            root.startHeating(t)
-        }
-    }
 
     contentItem: Loader {
         sourceComponent: root.ready ? controls : setup
@@ -113,7 +100,7 @@ PlasmaExtras.Representation {
                                  : root.has("temp_set") && root.tempTarget !== undefined
                                      ? i18n("Start – heat to %1", full.tempLabel(root.tempTarget)) : i18n("Start")
                         onTemperatureClicked: tempPopup.open()
-                        onHandleClicked: root.heating ? root.stopHeating() : full.requestStart(root.tempTarget)
+                        onHandleClicked: root.heating ? root.stopHeating() : root.requestStart(root.tempTarget)
                         onBaseClicked: warmPopup.open()
                         lidEnabled: true
                         onLidClicked: Plasmoid.internalAction("configure").trigger()
@@ -213,7 +200,7 @@ PlasmaExtras.Representation {
                         highlighted: true
                         onClicked: {
                             tempPopup.close()
-                            full.requestStart(tempPopup.chosen)
+                            root.requestStart(tempPopup.chosen)
                         }
                     }
                 }
@@ -338,13 +325,23 @@ PlasmaExtras.Representation {
             }
 
             // ================================================ water check
+            // Driven by root.waterCheckPending, which root.requestStart() sets
+            // from any start control (including the panel icon's middle-click).
             KettlePopup {
                 id: confirmPopup
                 parent: controlsRoot
                 title: i18n("Is there water in the kettle?")
-                property var pendingTemp
-                Component.onCompleted: full.waterCheck = confirmPopup
-                Component.onDestruction: if (full.waterCheck === confirmPopup) full.waterCheck = null
+                function sync() {
+                    if (root.waterCheckPending && !opened) open()
+                    else if (!root.waterCheckPending && (opened || visible)) close()
+                }
+                // the popup may be created after the request (first expand), so check on creation too
+                Component.onCompleted: Qt.callLater(sync)
+                Connections {
+                    target: root
+                    function onWaterCheckPendingChanged() { confirmPopup.sync() }
+                }
+                onClosed: root.waterCheckPending = false
                 PlasmaComponents3.Label {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
@@ -363,8 +360,9 @@ PlasmaExtras.Representation {
                         icon.name: "media-playback-start"
                         highlighted: true
                         onClicked: {
+                            const t = root.waterCheckTemp
                             confirmPopup.close()
-                            root.startHeating(confirmPopup.pendingTemp)
+                            if (root.connected) root.startHeating(t)
                         }
                     }
                 }
