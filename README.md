@@ -1,6 +1,6 @@
 # ☕ MyKettle
 
-*Version 0.2.0*
+*Version 0.3.0*
 
 A KDE Plasma 6 widget for Tuya-based smart kettles that you'd normally control with the **SETTI+** app, such as the **GÖTZE & JENSEN KT975K**. It controls the kettle directly over your home Wi-Fi, with no cloud involved once it's set up.
 
