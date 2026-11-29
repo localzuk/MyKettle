@@ -22,11 +22,13 @@ Subcommands
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
 import math
 import os
 import queue
+import secrets
 import shutil
 import signal
 import subprocess
@@ -43,6 +45,10 @@ __version__ = "0.2.0"
 APP = "mykettle"
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP
 CONFIG_FILE = CONFIG_DIR / "config.json"
+# Secret that API writes must present. The folder is private (0700) and the file
+# 0600, so other accounts on this computer can't control the kettle.
+TOKEN_FILE = CONFIG_DIR / "api-token"
+TOKEN_HEADER = "X-MyKettle-Token"
 DEFAULT_PORT = 8765
 MAX_BODY = 64 * 1024          # largest API request body accepted
 SERVICE = "mykettle.service"
@@ -116,13 +122,44 @@ def load_config_safe() -> dict:
         return {}
 
 
-def save_config(cfg: dict) -> None:
+def ensure_config_dir() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(CONFIG_DIR, 0o700)
+
+
+def read_token() -> str | None:
+    try:
+        token = TOKEN_FILE.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return token if len(token) >= 32 else None
+
+
+def ensure_token() -> str:
+    """The API token, created on first use (by the service)."""
+    token = read_token()
+    if token:
+        if TOKEN_FILE.stat().st_mode & 0o077:
+            os.chmod(TOKEN_FILE, 0o600)
+        return token
+    ensure_config_dir()
+    token = secrets.token_urlsafe(32)
+    tmp = TOKEN_FILE.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(token + "\n")
+    os.chmod(tmp, 0o600)   # in case a stale .tmp existed with other permissions
+    os.replace(tmp, TOKEN_FILE)
+    return token
+
+
+def save_config(cfg: dict) -> None:
+    ensure_config_dir()
     tmp = CONFIG_FILE.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh, indent=2, ensure_ascii=False)
+    os.chmod(tmp, 0o600)   # in case a stale .tmp existed with other permissions
     os.replace(tmp, CONFIG_FILE)
 
 
@@ -244,10 +281,14 @@ def to_raw(spec: dict, value):
             raise ValueError(f"'{value}' is not a number")
         scale = int(spec.get("scale", 0) or 0)
         raw = int(round(v * (10 ** scale)))
-        if "min" in spec:
-            raw = max(int(spec["min"]), raw)
-        if "max" in spec:
-            raw = min(int(spec["max"]), raw)
+        # Refuse rather than clamp: clamping silently changes what was asked for
+        # (e.g. keep-warm "0 = off" became the shortest keep-warm time).
+        lo, hi = spec.get("min"), spec.get("max")
+        if (lo is not None and raw < int(lo)) or (hi is not None and raw > int(hi)):
+            unit = spec.get("unit", "")
+            fmt = lambda x: f"{x / 10 ** scale:g}{unit}"   # noqa: E731
+            raise ValueError(f"{value}{unit} is outside the allowed range "
+                             f"({fmt(int(lo)) if lo is not None else '…'} to {fmt(int(hi)) if hi is not None else '…'})")
         return raw
     if t == "Enum":
         value = str(value)
@@ -562,8 +603,9 @@ class Api:
             self.kettle.start()
 
 
-def make_handler(api: Api):
+def make_handler(api: Api, token: str):
     allowed_hosts = {f"127.0.0.1:{api.port}", f"localhost:{api.port}", f"[::1]:{api.port}"}
+    token_b = token.encode()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = f"MyKettle/{__version__}"
@@ -585,9 +627,14 @@ def make_handler(api: Api):
             if self.headers.get("Host", "") not in allowed_hosts:
                 self._send(403, {"ok": False, "error": "bad host"})
                 return False
-            if write and self.headers.get("X-MyKettle") != "1":
-                self._send(403, {"ok": False, "error": "missing X-MyKettle header"})
-                return False
+            # Writes need the token from TOKEN_FILE, which only this account can
+            # read. (A custom header also forces a CORS preflight, which we never
+            # answer, so web pages can't send writes either.)
+            if write:
+                sent = (self.headers.get(TOKEN_HEADER) or "").strip().encode()
+                if not hmac.compare_digest(sent, token_b):
+                    self._send(403, {"ok": False, "error": "bad token"})
+                    return False
             return True
 
         def do_GET(self):  # noqa: N802
@@ -646,7 +693,7 @@ def cmd_serve(args):
     cfg = load_config_safe()
     port = args.port or int(cfg.get("port", DEFAULT_PORT))
     api = Api(port)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(api))
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(api, ensure_token()))
     httpd.daemon_threads = True
 
     def bye(*_):
@@ -672,7 +719,7 @@ def service_url(path: str) -> str:
 def service_call(path: str, body: dict | None = None, timeout=3):
     req = urllib.request.Request(service_url(path), method="POST" if body is not None else "GET",
                                  data=json.dumps(body).encode() if body is not None else None,
-                                 headers={"X-MyKettle": "1", "Content-Type": "application/json"})
+                                 headers={TOKEN_HEADER: read_token() or "", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())

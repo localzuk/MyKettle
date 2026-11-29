@@ -273,12 +273,23 @@ def fetch_device_by_id(cloud, did: str) -> dict | None:
     return dev
 
 
-def pick_device(devices: list[dict]) -> dict | None:
-    devices = [d for d in devices if d.get("id")]
+def pick_device(devices) -> dict | None:
+    # Tolerate odd input (an empty list, null names, non-device entries).
+    devices = [d for d in devices if isinstance(d, dict) and d.get("id")] if isinstance(devices, list) else []
+    if not devices:
+        fail("No devices with a Device ID were found.")
+        return None
+
+    def text(d, k, default=""):
+        v = d.get(k)
+        return str(v) if v not in (None, "") else default
+
     # kettles first (Tuya category "bh" = smart kettle)
-    devices.sort(key=lambda d: (d.get("category") != "bh", "kettle" not in (d.get("name", "") + d.get("product_name", "")).lower()))
+    devices.sort(key=lambda d: (d.get("category") != "bh",
+                                "kettle" not in (text(d, "name") + text(d, "product_name")).lower()))
     print(f"\n  Found {len(devices)} device(s):")
-    opts = [f"{d.get('name', '?'):28} {D}{d.get('product_name', '')} · {d.get('category', '')} · {d['id']}{N}" for d in devices]
+    opts = [f"{text(d, 'name', '?'):28} {D}{text(d, 'product_name')} · {text(d, 'category')} · {d['id']}{N}"
+            for d in devices]
     n = choose("Which one is the kettle?", opts, 1)
     dev = devices[n - 1]
     if not dev.get("key"):
@@ -304,7 +315,7 @@ def credentials_from_file() -> dict | None:
             if not yes("Try another path?"):
                 return None
     if isinstance(data, dict):
-        data = data.get("devices") or [data]
+        data = data["devices"] if "devices" in data else [data]
     return pick_device(data)
 
 

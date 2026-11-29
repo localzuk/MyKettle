@@ -217,7 +217,8 @@ PlasmaExtras.Representation {
                 // duration choices in minutes (or the kettle's own list for Enum durations)
                 readonly property var durations: {
                     if (!timeSpec) return []
-                    if (timeSpec.type === "Enum") return timeSpec.range || []
+                    if (timeSpec.type === "Enum")
+                        return (timeSpec.range || []).filter(r => String(r) !== String(offValue))
                     const lo = Math.max(1, timeSpec.min || 0), hi = timeSpec.max || 360
                     let opts = [30, 60, 90, 120, 180, 240, 360].filter(m => m >= lo && m <= hi)
                     if (opts.indexOf(hi) < 0 && hi <= 720) opts.push(hi)
@@ -225,6 +226,21 @@ PlasmaExtras.Representation {
                 }
                 property var chosenTime: 0       // 0 = off
                 property var chosenTemp: undefined
+
+                // What to send to turn keep-warm off when there's no on/off switch:
+                // 0 for a duration that allows it, or an "off"-like entry of an Enum
+                // duration. null = this kettle can't be told "off" (so don't offer it).
+                readonly property var offValue: {
+                    if (root.has("keep_warm") || !timeSpec) return null
+                    if (timeSpec.type === "Enum") {
+                        const r = timeSpec.range || []
+                        for (let i = 0; i < r.length; ++i)
+                            if (/^(0|off|cancel|close|none)$/i.test(String(r[i]))) return r[i]
+                        return null
+                    }
+                    return (timeSpec.min === undefined || timeSpec.min <= 0) ? 0 : null
+                }
+                readonly property bool canTurnOff: root.has("keep_warm") || offValue !== null
 
                 // short labels so the choices fit on one row: 30 min, 1 h, 1½ h, 2 h
                 function label(d) {
@@ -235,8 +251,13 @@ PlasmaExtras.Representation {
                 }
                 onAboutToShow: {
                     const t = root.val("warm_time")
-                    const on = root.keepingWarm || (root.has("warm_time") && Number(t) > 0 && !root.has("keep_warm"))
-                    chosenTime = on ? (t && Number(t) > 0 ? t : (durations.length ? durations[Math.min(1, durations.length - 1)] : 1)) : 0
+                    const isOff = t === undefined || t === null || String(t) === String(offValue) || Number(t) === 0
+                    const on = root.keepingWarm || (root.has("warm_time") && !isOff && !root.has("keep_warm"))
+                                || !canTurnOff
+                    const fallback = durations.length ? durations[Math.min(1, durations.length - 1)] : 1
+                    // keep the kettle's current duration if it is one of the choices
+                    const current = durations.find(d => String(d) === String(t))
+                    chosenTime = on ? (current !== undefined ? current : (!isOff && t ? t : fallback)) : 0
                     chosenTemp = root.val("keep_warm_temp")
                 }
 
@@ -252,6 +273,7 @@ PlasmaExtras.Representation {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
                     PlasmaComponents3.Button {
+                        visible: warmPopup.canTurnOff
                         text: i18n("Off")
                         checkable: true
                         checked: warmPopup.chosenTime === 0
@@ -313,8 +335,10 @@ PlasmaExtras.Representation {
                             const v = {}
                             if (warmPopup.tempSpec && on && warmPopup.chosenTemp !== undefined)
                                 v.keep_warm_temp = root.tempValueFor("keep_warm_temp", warmPopup.chosenTemp)
-                            if (warmPopup.timeSpec && (on || !root.has("keep_warm")))
-                                v.warm_time = on ? warmPopup.chosenTime : (warmPopup.timeSpec.type === "Enum" ? warmPopup.durations[0] : 0)
+                            if (warmPopup.timeSpec && on)
+                                v.warm_time = warmPopup.chosenTime
+                            else if (warmPopup.timeSpec && !root.has("keep_warm") && warmPopup.offValue !== null)
+                                v.warm_time = warmPopup.offValue
                             if (root.has("keep_warm"))
                                 v.keep_warm = on
                             root.setValues(v)

@@ -148,7 +148,7 @@ PlasmoidItem {
         }
         xhr.open(method, baseUrl + path)
         if (method === "POST") {
-            xhr.setRequestHeader("X-MyKettle", "1")
+            xhr.setRequestHeader("X-MyKettle-Token", apiToken)
             xhr.setRequestHeader("Content-Type", "application/json")
         }
         xhr.send(body ? JSON.stringify(body) : null)
@@ -172,12 +172,30 @@ PlasmoidItem {
         })
     }
 
-    function setValues(values) {
+    // The backend only accepts writes carrying the token from this file, which
+    // only this user account can read.
+    property string apiToken: ""
+    function loadToken(cb) {
+        exec.run('cat "${XDG_CONFIG_HOME:-$HOME/.config}/mykettle/api-token" 2>/dev/null', function (code, out) {
+            apiToken = out.trim()
+            if (cb) cb()
+        })
+    }
+    Component.onCompleted: loadToken()
+
+    function setValues(values, retried) {
         busy = true
         lastError = ""
         api("POST", "/api/set", { values: values }, function (code, data) {
+            if (code === 403 && data && data.error === "bad token" && !retried) {
+                // token missing or regenerated: read it again and retry once
+                loadToken(function () { setValues(values, true) })
+                return
+            }
             busy = false
-            if (code !== 200 || !data || !data.ok) {
+            if (code === 403 && data && data.error === "bad token") {
+                lastError = i18n("The widget can't read the backend's access token. Restart the background service (right-click → Restart Backend Service).")
+            } else if (code !== 200 || !data || !data.ok) {
                 lastError = data && data.error ? data.error : i18n("Backend did not answer")
             }
             quickRefresh.restart()

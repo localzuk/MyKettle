@@ -62,7 +62,7 @@ docs/SETUP.md              user guide
 
 The `mykettle` command also works on its own: `mykettle status`, `mykettle set power on`, `mykettle set temp_set 80`, `mykettle doctor`.
 
-Backend API (localhost only; `POST` requests must send `X-MyKettle: 1`):
+Backend API (localhost only; `POST` requests must send the header `X-MyKettle-Token` with the contents of `~/.config/mykettle/api-token`, which the service creates and only your account can read):
 
 * `GET  /api/status`: state, mapped roles and raw data points
 * `POST /api/set`: `{"values": {"temp_set": 80, "power": true}}`; keys are role names or data-point numbers
